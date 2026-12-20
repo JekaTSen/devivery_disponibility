@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#d6402b">
+  <title>Organizza turni</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>🗓️ Organizza turni</h1>
+    <a href="index.html">Pagina disponibilità →</a>
+  </header>
+
+  <main class="largo">
+    <div id="avviso-config" class="avviso" hidden>
+      🧪 <b>Modalità prova</b>: i dati restano solo in questo browser. Per usarla davvero collega il Foglio Google (vedi README).
+      <div class="bottoni">
+        <button id="esempio" class="btn-sec" type="button">Aggiungi 12 persone di esempio</button>
+        <button id="cancella-prova" class="btn-sec" type="button">Cancella dati di prova</button>
+      </div>
+    </div>
+
+    <div class="settimana-nav">
+      <button id="prev" class="freccia" aria-label="Settimana precedente">‹</button>
+      <div class="settimana-info">
+        <div id="sett-rel" class="sett-rel"></div>
+        <div id="sett-label" class="sett-label"></div>
+      </div>
+      <button id="next" class="freccia" aria-label="Settimana successiva">›</button>
+    </div>
+
+    <!-- DISPONIBILITÀ LIVE -->
+    <section class="card">
+      <div class="card-head">
+        <h2>Disponibilità</h2>
+        <button id="aggiorna" class="btn-sec" type="button">↻ Aggiorna</button>
+      </div>
+      <p id="ultimo-agg" class="nota"></p>
+      <div id="tab-disp"></div>
+    </section>
+
+    <!-- CORRIERI NECESSARI -->
+    <details class="card">
+      <summary>Corrieri necessari per turno</summary>
+      <div id="tab-necessari"></div>
+      <div class="bottoni"><button id="reset-nec" class="btn-sec" type="button">Ripristina valori di default</button></div>
+    </details>
+
+    <!-- TURNI -->
+    <section class="card">
+      <div class="card-head"><h2>Turni</h2></div>
+      <p class="nota">
+        "Fai tu i turni" crea una proposta nuova (sostituisce quella attuale): ripremi per averne un'altra.
+        Poi correggi a mano: × per togliere un nome, "+ aggiungi" per aggiungerlo.
+        Bordo tratteggiato = non aveva dato disponibilità per quel turno.
+      </p>
+      <div class="bottoni">
+        <button id="genera" class="btn-sec grande" type="button">Fai tu i turni</button>
+      </div>
+      <div class="bottoni">
+        <button id="svuota" class="btn-sec" type="button">Svuota tutto</button>
+      </div>
+      <div id="tab-turni"></div>
+    </section>
+
+    <!-- ESPORTA -->
+    <section class="card">
+      <h2>Esporta</h2>
+      <div class="bottoni">
+        <button id="scarica" class="btn-primario btn-azzurro" type="button">📷 Scarica immagine</button>
+        <button id="copia" class="btn-sec" type="button">📋 Copia testo</button>
+      </div>
+    </section>
+  </main>
+
+  <div id="export-area" aria-hidden="true"></div>
+  <div id="toast" class="toast"></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <script src="config.js"></script>
+  <script src="common.js"></script>
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    const NECESSARI_DEFAULT = {};
+    [3, 3, 3, 3, 4, 2, 1].forEach((n, g) => (NECESSARI_DEFAULT[g + "P"] = n));
+    [3, 3, 4, 5, 7, 8, 7].forEach((n, g) => (NECESSARI_DEFAULT[g + "C"] = n));
+    const COLORI_GIORNI = ["#d6402b", "#e07b1a", "#c9a20a", "#1f8a4c", "#1f7a9e", "#5b4bc4", "#b0367d"];
+
+    let settimana = settimanaProssima();
+    let dati = [];                 // [{nome, turni:[...]}] dal Foglio
+    let persone = {};              // chiave -> {nome, offerti, turni:Set}
+    let disp = {};                 // slot -> [chiavi disponibili]
+    let necessari = Object.assign({}, NECESSARI_DEFAULT, lsGet("turni_necessari", {}));
+    let bozza = caricaBozza();
+
+    // ================= DATI =================
+    function bozzaVuota() { const b = {}; SLOTS.forEach((k) => (b[k] = [])); return b; }
+    function caricaBozza() { return Object.assign(bozzaVuota(), lsGet("turni_bozza_" + settimana, {})); }
+    function salvaBozza() { lsSet("turni_bozza_" + settimana, bozza); }
+
+    function elaboraDati() {
+      persone = {};
+      disp = {};
+      SLOTS.forEach((k) => (disp[k] = []));
+      dati.forEach((p) => {
+        const c = normalizzaNome(p.nome);
+        if (!c) return;
+        const turni = new Set((p.turni || []).filter((k) => SLOTS.includes(k)));
+        persone[c] = { nome: p.nome, offerti: turni.size, turni };
+        turni.forEach((k) => disp[k].push(c));
+      });
+    }
+
+    let caricamento = 0;
+    async function carica(mostraErrore) {
+      const mio = ++caricamento;
+      const sett = settimana;
+      $("aggiorna").disabled = true;
+      try {
+        const d = await apiLeggiSettimana(sett);
+        if (mio !== caricamento || sett !== settimana) return;
+        dati = d;
+        elaboraDati();
+        const ora = new Date();
+        $("ultimo-agg").textContent = `${dati.length} person${dati.length === 1 ? "a ha" : "e hanno"} risposto · aggiornato alle ${pad2(ora.getHours())}:${pad2(ora.getMinutes())}:${pad2(ora.getSeconds())} (si aggiorna da solo ogni 30 s)`;
+        renderDisp();
+        // non ridisegnare i turni mentre si sta usando un menu "+ aggiungi"
+        if (!$("tab-turni").contains(document.activeElement)) renderTurni();
+      } catch (e) {
+        if (mio !== caricamento) return;
+        $("ultimo-agg").textContent = "⚠️ Errore nel caricamento. Riprovo tra poco.";
+        if (mostraErrore) toast("Errore di connessione");
+      } finally {
+        if (mio === caricamento) $("aggiorna").disabled = false;
+      }
+    }
+
+    // ================= RENDER =================
+    function renderTutto() { renderDisp(); renderNecessari(); renderTurni(); }
+
+    function intestazioneTabella() {
+      return `<thead><tr><th></th>${TURNI.map((t) => `<th>${t.nome}</th>`).join("")}</tr></thead>`;
+    }
+    function cellaGiorno(g) {
+      return `<td class="giorno-col">${GIORNI_BREVI[g]}<small>${ggmm(giornoDellaSettimana(settimana, g))}</small></td>`;
+    }
+
+    function renderDisp() {
+      let html = `<table class="tabella">${intestazioneTabella()}<tbody>`;
+      for (let g = 0; g < 7; g++) {
+        html += "<tr>" + cellaGiorno(g);
+        for (const t of TURNI) {
+          const k = g + t.id;
+          const nomi = disp[k].slice().sort((a, b) => persone[a].nome.localeCompare(persone[b].nome, "it"));
+          html += `<td><div class="cella-head"><span>${nomi.length} disp. / servono ${necessari[k]}</span></div><div class="nomi-disp">` +
+            (nomi.length ? nomi.map((c) => `<span class="nome-pill">${esc(persone[c].nome)} <b>(${persone[c].offerti})</b></span>`).join("") : `<span class="vuoto">nessuno</span>`) +
+            "</div></td>";
+        }
+        html += "</tr>";
+      }
+      $("tab-disp").innerHTML = html + "</tbody></table>";
+    }
+
+    function renderNecessari() {
+      let html = `<table class="tabella">${intestazioneTabella()}<tbody>`;
+      for (let g = 0; g < 7; g++) {
+        html += "<tr>" + cellaGiorno(g);
+        for (const t of TURNI) {
+          const k = g + t.id;
+          html += `<td><input class="input-num" type="number" inputmode="numeric" min="0" max="30" data-k="${k}" value="${necessari[k]}"></td>`;
+        }
+        html += "</tr>";
+      }
+      $("tab-necessari").innerHTML = html + "</tbody></table>";
+    }
+    $("tab-necessari").addEventListener("change", (e) => {
+      const k = e.target.dataset.k;
+      if (!k) return;
+      necessari[k] = Math.max(0, Math.min(30, parseInt(e.target.value, 10) || 0));
+      lsSet("turni_necessari", necessari);
+      renderDisp(); renderTurni();
+    });
+    $("reset-nec").onclick = () => {
+      necessari = Object.assign({}, NECESSARI_DEFAULT);
+      lsSet("turni_necessari", necessari);
+      renderTutto();
+    };
+
+    function tuttiINomi() {
+      // chiave -> nome da mostrare (chi ha dato disponibilità + nomi già nei turni)
+      const m = {};
+      Object.entries(persone).forEach(([c, p]) => (m[c] = p.nome));
+      SLOTS.forEach((k) => bozza[k].forEach((x) => { const c = normalizzaNome(x.nome); if (!m[c]) m[c] = x.nome; }));
+      return m;
+    }
+    const perNome = (m) => (a, b) => m[a].localeCompare(m[b], "it");
+
+    function renderTurni() {
+      const nomi = tuttiINomi();
+      let html = `<table class="tabella">${intestazioneTabella()}<tbody>`;
+      for (let g = 0; g < 7; g++) {
+        html += "<tr>" + cellaGiorno(g);
+        for (const t of TURNI) {
+          const k = g + t.id;
+          const lista = bozza[k];
+          const presenti = new Set(lista.map((x) => normalizzaNome(x.nome)));
+          const mancano = Math.max(0, necessari[k] - lista.length);
+          const stato = mancano > 0 ? "manca" : lista.length ? "ok" : "";
+
+          const chips = lista.map((x, i) => {
+            const c = normalizzaNome(x.nome);
+            const nonDisp = !disp[k].includes(c);
+            return `<span class="chip${nonDisp ? " non-disp" : ""}"><span class="chip-nome">${esc(x.nome)}</span>` +
+              `<button type="button" class="chip-x" data-k="${k}" data-i="${i}" aria-label="Togli">×</button></span>`;
+          }).join("");
+
+          const dispo = disp[k].filter((c) => !presenti.has(c)).sort(perNome(nomi));
+          const altri = Object.keys(nomi).filter((c) => !presenti.has(c) && !dispo.includes(c)).sort(perNome(nomi));
+          const opt = (arr) => arr.map((c) => `<option value="${esc(nomi[c])}">${esc(nomi[c])}</option>`).join("");
+          const select = `<select data-k="${k}" aria-label="Aggiungi a ${nomeTurno(k)}">
+              <option value="">+ aggiungi</option>
+              ${dispo.length ? `<optgroup label="Disponibili">${opt(dispo)}</optgroup>` : ""}
+              ${altri.length ? `<optgroup label="Altri (non disponibili)">${opt(altri)}</optgroup>` : ""}
+              <option value="__altro__">✏️ Altro nome…</option>
+            </select>`;
+
+          html += `<td><div class="cella-turno ${stato}">
+              <div class="cella-head"><span>${lista.length}/${necessari[k]}</span>${mancano ? `<span class="mancano">mancano ${mancano}</span>` : ""}</div>
+              <div class="chips">${chips}</div>${select}</div></td>`;
+        }
+        html += "</tr>";
+      }
+      $("tab-turni").innerHTML = html + "</tbody></table>";
+    }
+
+    $("tab-turni").addEventListener("click", (e) => {
+      const b = e.target.closest(".chip-x");
+      if (!b) return;
+      bozza[b.dataset.k].splice(+b.dataset.i, 1);
+      salvaBozza(); renderTurni();
+    });
+    $("tab-turni").addEventListener("change", (e) => {
+      const s = e.target;
+      if (s.tagName !== "SELECT") return;
+      const k = s.dataset.k;
+      let nome = s.value;
+      if (nome === "__altro__") nome = prompt("Nome da aggiungere a " + nomeTurno(k) + ":") || "";
+      nome = pulisciNome(nome);
+      s.value = "";
+      if (!nome) return;
+      const c = normalizzaNome(nome);
+      if (!bozza[k].some((x) => normalizzaNome(x.nome) === c)) bozza[k].push({ nome });
+      salvaBozza(); renderTurni();
+    });
+
+    // ================= GENERATORE =================
+    function generaTurni() {
+      // 1. Si parte da zero
+      const nuova = bozzaVuota();
+      const assegnati = {};
+      const inTurno = (c, k) => nuova[k].some((x) => normalizzaNome(x.nome) === c);
+      const ass = (c) => assegnati[c] || 0;
+      const rapporto = (c) => ass(c) / persone[c].offerti;
+      const conflitto = (c, k) => inTurno(c, altroTurnoStessoGiorno(k)); // pranzo e cena stesso giorno
+      const candidati = (k) => disp[k].filter((c) => !inTurno(c, k));
+      const posti = {};
+      SLOTS.forEach((k) => (posti[k] = necessari[k]));
+
+      // 2-4. Un posto alla volta, sempre nel turno più difficile in quel momento
+      for (;;) {
+        let scelto = null, migliore = Infinity;
+        for (const k of mescola(SLOTS)) {
+          if (posti[k] <= 0) continue;
+          const n = candidati(k).length;
+          if (n === 0) continue; // nessuno disponibile: resterà "mancano N"
+          const difficolta = n - posti[k];
+          if (difficolta < migliore) { migliore = difficolta; scelto = k; }
+        }
+        if (!scelto) break;
+        const cands = mescola(candidati(scelto));               // parità → casuale
+        cands.sort((a, b) => (conflitto(a, scelto) - conflitto(b, scelto)) || (rapporto(a) - rapporto(b)));
+        const c = cands[0];
+        nuova[scelto].push({ nome: persone[c].nome });
+        assegnati[c] = ass(c) + 1;
+        posti[scelto]--;
+      }
+
+      // Ribilanciamento: sposta posti da chi ha il rapporto più alto a chi ce l'ha più basso
+      const EPS = 1e-9;
+      for (let giro = 0; giro < 300; giro++) {
+        let cambiato = false;
+        for (const k of mescola(SLOTS)) {
+          for (let i = 0; i < nuova[k].length && !cambiato; i++) {
+            const a = normalizzaNome(nuova[k][i].nome);
+            const oA = persone[a].offerti;
+            for (const b of mescola(candidati(k))) {
+              const oB = persone[b].offerti;
+              const primaA = ass(a) / oA, dopoA = (ass(a) - 1) / oA, dopoB = (ass(b) + 1) / oB;
+              const confA = conflitto(a, k), confB = conflitto(b, k);
+              let ok = false;
+              if (dopoB < primaA - EPS) {
+                // più equo: va bene se non crea un pranzo+cena, oppure se lo squilibrio è grande
+                ok = !confB || confA || dopoA - dopoB >= 1 / Math.max(oA, oB) - EPS;
+              } else if (confA && !confB && dopoB <= primaA + EPS) {
+                // toglie un pranzo+cena senza peggiorare l'equità
+                ok = true;
+              }
+              if (ok) {
+                nuova[k][i] = { nome: persone[b].nome };
+                assegnati[a]--; assegnati[b] = ass(b) + 1;
+                cambiato = true;
+                break;
+              }
+            }
+          }
+          if (cambiato) break;
+        }
+        if (!cambiato) break;
+      }
+
+      bozza = nuova;
+      salvaBozza();
+      renderTurni();
+      const mancanti = SLOTS.reduce((s, k) => s + Math.max(0, necessari[k] - bozza[k].length), 0);
+      toast(mancanti ? `Proposta pronta · mancano ${mancanti} post${mancanti === 1 ? "o" : "i"}` : "Proposta pronta ✅ Ripremi per un'altra");
+    }
+
+    $("genera").onclick = () => {
+      if (!dati.length && !confirm("Non ci sono disponibilità per questa settimana. Generare lo stesso?")) return;
+      generaTurni();
+    };
+    $("svuota").onclick = () => {
+      if (!confirm("Svuotare tutti i turni di questa settimana?")) return;
+      bozza = bozzaVuota();
+      salvaBozza(); renderTurni();
+    };
+
+    // ================= ESPORTA =================
+    function titolo() { return "Turni settimana " + etichettaSettimana(settimana); }
+
+    $("copia").onclick = async () => {
+      const righe = ["*" + titolo() + "*", ""];
+      for (let g = 0; g < 7; g++) {
+        righe.push("*" + GIORNI[g] + "*");
+        for (const t of TURNI) {
+          const n = bozza[g + t.id].map((x) => x.nome);
+          righe.push(t.nome + ": " + (n.length ? n.join(", ") : "—"));
+        }
+        righe.push("");
+      }
+      const testo = righe.join("\n").trim();
+      try {
+        await navigator.clipboard.writeText(testo);
+      } catch (e) {
+        const ta = document.createElement("textarea");
+        ta.value = testo;
+        ta.style.position = "fixed"; ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      toast("Testo copiato! Incollalo su WhatsApp 📋");
+    };
+
+    $("scarica").onclick = async () => {
+      if (typeof html2canvas === "undefined") { toast("Impossibile creare l'immagine (sei offline?)"); return; }
+      const btn = $("scarica");
+      btn.disabled = true; btn.textContent = "Creo l'immagine…";
+      const area = $("export-area");
+      let html = `<div class="exp"><div class="exp-titolo">${esc(titolo())}</div>
+        <div class="exp-intest"><div>Pranzo</div><div>Cena</div></div>`;
+      for (let g = 0; g < 7; g++) {
+        html += `<div class="exp-giorno" style="background:${COLORI_GIORNI[g]}">${GIORNI[g]} ${ggmm(giornoDellaSettimana(settimana, g))}</div><div class="exp-riga">`;
+        for (const t of TURNI) {
+          const n = bozza[g + t.id];
+          html += `<div class="exp-col">${n.length ? n.map((x) => esc(x.nome)).join("<br>") : `<span class="exp-vuoto">—</span>`}</div>`;
+        }
+        html += "</div>";
+      }
+      area.innerHTML = html + "</div>";
+      try {
+        const canvas = await html2canvas(area.firstElementChild, { scale: 2, backgroundColor: "#ffffff" });
+        const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+        const nomeFile = "turni_" + settimana + ".png";
+        const file = new File([blob], nomeFile, { type: "image/png" });
+        const telefono = matchMedia("(pointer: coarse)").matches;
+        if (telefono && navigator.canShare && navigator.canShare({ files: [file] })) {
+          try { await navigator.share({ files: [file], title: titolo() }); } catch (e) { /* annullato */ }
+        } else {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url; a.download = nomeFile;
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+          toast("Immagine scaricata 📷");
+        }
+      } catch (e) {
+        toast("Errore nella creazione dell'immagine");
+      } finally {
+        area.innerHTML = "";
+        btn.disabled = false; btn.textContent = "📷 Scarica immagine";
+      }
+    };
+
+    // ================= VARIE =================
+    let timerToast;
+    function toast(testo) {
+      const t = $("toast");
+      t.textContent = testo;
+      t.classList.add("visibile");
+      clearTimeout(timerToast);
+      timerToast = setTimeout(() => t.classList.remove("visibile"), 2600);
+    }
+
+    function mostraSettimana() {
+      $("sett-rel").textContent = settimanaRelativa(settimana);
+      $("sett-label").textContent = etichettaSettimana(settimana);
+    }
+    function cambiaSettimana(n) {
+      settimana = spostaSettimana(settimana, n);
+      dati = []; elaboraDati();
+      bozza = caricaBozza();
+      mostraSettimana();
+      $("ultimo-agg").textContent = "Caricamento…";
+      renderTutto();
+      carica(true);
+    }
+    $("prev").onclick = () => cambiaSettimana(-1);
+    $("next").onclick = () => cambiaSettimana(1);
+    $("aggiorna").onclick = () => carica(true);
+
+    // Aggiornamento automatico ogni 30 secondi (solo se la pagina è visibile)
+    setInterval(() => { if (!document.hidden) carica(false); }, 30000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) carica(false); });
+
+    // Modalità prova: persone finte per vedere il generatore all'opera
+    $("esempio").onclick = async () => {
+      const nomi = ["Alex", "Luca", "Mauri", "Gio", "Sara", "Marco", "Paolo", "Ivan", "Teo", "Nico", "Dario", "Simo"];
+      for (const n of nomi) {
+        const quanti = 4 + Math.floor(Math.random() * 6);
+        await apiSalvaDisponibilita(settimana, n, mescola(SLOTS).slice(0, quanti).sort());
+      }
+      toast("Aggiunte 12 persone di esempio");
+      carica(true);
+    };
+    $("cancella-prova").onclick = () => {
+      if (!confirm("Cancellare le disponibilità di prova di questa settimana?")) return;
+      localStorage.removeItem("prova_disp_" + settimana);
+      carica(true);
+    };
+
+    // Avvio
+    $("avviso-config").hidden = apiConfigurata();
+    elaboraDati();
+    mostraSettimana();
+    renderTutto();
+    carica(true);
+  </script>
+</body>
+</html>

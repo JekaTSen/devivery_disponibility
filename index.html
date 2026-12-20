@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#d6402b">
+  <title>Disponibilità corrieri</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>🍕 Disponibilità corrieri</h1>
+    <a href="organizza.html">Organizza →</a>
+  </header>
+
+  <main>
+    <div id="avviso-config" class="avviso" hidden>
+      🧪 <b>Modalità prova</b>: i dati restano solo in questo browser. Per usarla davvero collega il Foglio Google (vedi README).
+    </div>
+
+    <div class="settimana-nav">
+      <button id="prev" class="freccia" aria-label="Settimana precedente">‹</button>
+      <div class="settimana-info">
+        <div id="sett-rel" class="sett-rel"></div>
+        <div id="sett-label" class="sett-label"></div>
+      </div>
+      <button id="next" class="freccia" aria-label="Settimana successiva">›</button>
+    </div>
+
+    <label class="campo">
+      <span>Il tuo nome</span>
+      <input id="nome" type="text" autocomplete="given-name" placeholder="Es. Luca" maxlength="40">
+    </label>
+    <p id="stato" class="nota">Tocca i turni in cui sei disponibile.</p>
+
+    <div id="griglia" class="griglia"></div>
+
+    <div class="azioni-rapide">
+      <button id="tutti" type="button">Seleziona tutto</button>
+      <button id="nessuno" type="button">Togli tutto</button>
+    </div>
+
+    <button id="invia" class="btn-primario grande" type="button">Invia disponibilità</button>
+    <div id="messaggio" class="messaggio" hidden></div>
+  </main>
+
+  <script src="config.js"></script>
+  <script src="common.js"></script>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let settimana = settimanaProssima();
+    const scelti = new Set();
+    const cache = {};       // settimana -> dati scaricati
+    let richiesta = 0;      // per ignorare risposte arrivate in ritardo
+
+    // ----- Griglia -----
+    function disegnaGriglia() {
+      $("griglia").innerHTML = GIORNI.map((g, i) => `
+        <div class="giorno">
+          <div class="giorno-nome">${g}<small>${ggmm(giornoDellaSettimana(settimana, i))}</small></div>
+          ${TURNI.map((t) => `<button type="button" class="turno" data-k="${i}${t.id}" aria-pressed="${scelti.has(i + t.id)}">${t.nome}</button>`).join("")}
+        </div>`).join("");
+    }
+    function aggiornaBottoni() {
+      document.querySelectorAll(".turno").forEach((b) => b.setAttribute("aria-pressed", scelti.has(b.dataset.k)));
+    }
+    $("griglia").addEventListener("click", (e) => {
+      const b = e.target.closest(".turno");
+      if (!b) return;
+      scelti.has(b.dataset.k) ? scelti.delete(b.dataset.k) : scelti.add(b.dataset.k);
+      aggiornaBottoni();
+      nascondiMessaggio();
+    });
+    $("tutti").onclick = () => { SLOTS.forEach((k) => scelti.add(k)); aggiornaBottoni(); };
+    $("nessuno").onclick = () => { scelti.clear(); aggiornaBottoni(); };
+
+    // ----- Settimana -----
+    function mostraSettimana() {
+      $("sett-rel").textContent = settimanaRelativa(settimana);
+      $("sett-label").textContent = etichettaSettimana(settimana);
+      disegnaGriglia();
+    }
+    function cambiaSettimana(n) {
+      settimana = spostaSettimana(settimana, n);
+      scelti.clear();
+      nascondiMessaggio();
+      mostraSettimana();
+      caricaMieScelte(true);
+    }
+    $("prev").onclick = () => cambiaSettimana(-1);
+    $("next").onclick = () => cambiaSettimana(1);
+
+    // ----- Scelte già inviate -----
+    async function caricaMieScelte(forza) {
+      const nome = pulisciNome($("nome").value);
+      if (!nome) { $("stato").textContent = "Scrivi il tuo nome e tocca i turni in cui sei disponibile."; $("stato").className = "nota"; return; }
+      const mia = ++richiesta;
+      const sett = settimana;
+      try {
+        if (forza || !cache[sett]) {
+          $("stato").textContent = "Controllo se hai già inviato…";
+          $("stato").className = "nota";
+          cache[sett] = await apiLeggiSettimana(sett);
+        }
+        if (mia !== richiesta || sett !== settimana) return;
+        const chiave = normalizzaNome(nome);
+        const trovata = cache[sett].find((p) => normalizzaNome(p.nome) === chiave);
+        if (trovata) {
+          scelti.clear();
+          trovata.turni.forEach((k) => scelti.add(k));
+          aggiornaBottoni();
+          $("stato").textContent = "✅ Hai già inviato per questa settimana: puoi modificare e reinviare.";
+          $("stato").className = "nota evidenza";
+        } else {
+          $("stato").textContent = "Tocca i turni in cui sei disponibile.";
+          $("stato").className = "nota";
+        }
+      } catch (e) {
+        if (mia !== richiesta) return;
+        $("stato").textContent = "Non riesco a controllare le disponibilità già inviate (connessione?).";
+        $("stato").className = "nota";
+      }
+    }
+
+    // ----- Nome -----
+    let timerNome;
+    $("nome").value = lsGet("turni_nome", "");
+    $("nome").addEventListener("input", () => {
+      lsSet("turni_nome", pulisciNome($("nome").value));
+      clearTimeout(timerNome);
+      timerNome = setTimeout(() => caricaMieScelte(false), 600);
+    });
+
+    // ----- Invio -----
+    function mostraMessaggio(testo, tipo) {
+      const m = $("messaggio");
+      m.textContent = testo;
+      m.className = "messaggio " + tipo;
+      m.hidden = false;
+      m.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    function nascondiMessaggio() { $("messaggio").hidden = true; }
+
+    $("invia").onclick = async () => {
+      const nome = pulisciNome($("nome").value);
+      if (!nome) { mostraMessaggio("Scrivi il tuo nome prima di inviare.", "errore"); $("nome").focus(); return; }
+      if (scelti.size === 0 && !confirm("Non hai scelto nessun turno. Vuoi inviare comunque \"nessuna disponibilità\"?")) return;
+
+      const turni = SLOTS.filter((k) => scelti.has(k));
+      const btn = $("invia");
+      btn.disabled = true;
+      btn.textContent = "Invio in corso…";
+      try {
+        await apiSalvaDisponibilita(settimana, nome, turni);
+        delete cache[settimana];
+        lsSet("turni_nome", nome);
+        mostraMessaggio(`Fatto! Disponibilità salvata ✅\n${nome}: ${turni.length} turn${turni.length === 1 ? "o" : "i"} per la settimana ${etichettaSettimana(settimana)}.`, "ok");
+        $("messaggio").style.whiteSpace = "pre-line";
+        $("stato").textContent = "✅ Hai già inviato per questa settimana: puoi modificare e reinviare.";
+        $("stato").className = "nota evidenza";
+      } catch (e) {
+        mostraMessaggio("Ops, non sono riuscito a salvare. Controlla la connessione e riprova.", "errore");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Invia disponibilità";
+      }
+    };
+
+    // ----- Avvio -----
+    $("avviso-config").hidden = apiConfigurata();
+    mostraSettimana();
+    caricaMieScelte(true);
+  </script>
+</body>
+</html>
